@@ -23,10 +23,10 @@ Log in to the panel's web interface with an engineer code and choose **Full Engi
 
 Add a new user, for example `homeassistant`, with the **Manager** user profile.
 
-- The username must be 4–16 characters and the web password 6–16 characters. A longer password
-  may still work in the web interface, but the panel then refuses it from Home Assistant
-  ("54: Authentication failed").
-- Use only letters, digits and `. ! @ # $ % _ + - = ; < > ?` in both.
+- The panel's username field takes at most 16 characters.
+- A double quote (`"`) cannot be used in the username or web password; the integration refuses it.
+- If you can log in to the web interface but Home Assistant reports "54: Authentication failed",
+  try a simpler web password with only letters and digits.
 
 ![A new user with the Manager profile](images/02-user.png)
 
