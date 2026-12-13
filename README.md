@@ -82,9 +82,32 @@ Reports for other models and firmware versions are welcome as issues.
 
 ## Security
 
-- The FlexC link is encrypted with the key you choose; use a random one.
-- The panel user only needs the rights for what you want to do from Home Assistant.
-- Keep the port reachable from the panel only, not from the internet.
+An alarm panel is security equipment, so it is worth being clear about what this integration does
+and how to set it up safely.
+
+**What the integration does on the panel.** It reads the state of areas, zones, doors and
+outputs, and receives the events the panel sends. Commands are only the ones a panel user can give
+in the panel's own web interface: arm and disarm, outputs, doors, zone inhibit and isolate, and
+clear alerts. It never changes the panel's configuration, users or firmware, and every command
+runs with the rights of the panel user you set up for Home Assistant.
+
+**Recommended setup:**
+
+- **Think about the panel user's rights.** The setup guide uses the *Manager* user profile, which
+  covers everything Home Assistant offers. A profile with fewer rights limits what Home Assistant
+  can do on the panel (not every profile has been tested; please report what works).
+- **Use a random encryption key** for the FlexC receiver, as long as the panel allows, and don't
+  reuse it elsewhere.
+- **Keep the panel on its own network segment** (a VLAN or separate network), with no access from
+  the internet. Only Home Assistant needs to reach it, and only on the FlexC port.
+- **Don't forward the FlexC port** (52000 by default) from the internet, and allow it in your
+  firewall from the panel's address only.
+- **Protect Home Assistant itself** (strong passwords, two-factor sign-in, a code for arming and
+  disarming in the integration's options): anyone who can control Home Assistant can control
+  what the panel user is allowed to do.
+- **Keep the panel's firmware up to date** from the manufacturer.
+
+**Reporting a vulnerability:** see [SECURITY.md](SECURITY.md).
 
 ## How it works
 
