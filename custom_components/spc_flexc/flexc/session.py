@@ -32,6 +32,9 @@ IDLE_TIMEOUT = 60.0
 DEFAULT_TIMEOUT = 10.0
 # Acknowledgement of a reply carries the reply's payload length, at most one chunk.
 REPLY_CHUNK = 0x2800
+# The largest answer put together from Data frames; a panel with many zones answers with some tens
+# of kilobytes. A first frame announcing more is refused rather than collected.
+MAX_ANSWER = 1 << 20
 CONN_ID_RANGE = (2_000_000_000, 2_999_999_999)
 
 
@@ -310,8 +313,18 @@ class FlexcServer:
         if first:
             # The first frame carries the length of the whole answer.
             self._rx = bytearray()
-            self._rx_total = frame.header.payload_len
             reply = self._reply
+            if frame.header.payload_len > MAX_ANSWER:
+                self._rx_total = self._rx_reply = None
+                err = FlexcPanelError(
+                    f"the panel announced an answer of {frame.header.payload_len} bytes"
+                )
+                if reply is not None and not reply.done():
+                    reply.set_exception(err)
+                else:
+                    _LOGGER.warning("FlexC: %s", err)
+                return default_ack
+            self._rx_total = frame.header.payload_len
             self._rx_reply = reply if reply is not None and not reply.done() else None
             chunk = frame.body[: min(frame.header.payload_len, len(frame.body))]
         elif self._rx_total is not None:

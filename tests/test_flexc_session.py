@@ -11,6 +11,7 @@ from custom_components.spc_flexc.flexc import frame as fr
 from custom_components.spc_flexc.flexc.frame import Frame, Header, MsgType
 from custom_components.spc_flexc.flexc.session import (
     CONN_ID_RANGE,
+    MAX_ANSWER,
     FlexcNotConnected,
     FlexcPanelError,
     FlexcServer,
@@ -308,4 +309,48 @@ async def test_long_answer_acks_carry_bytes_received_so_far(server: FlexcServer)
     task = asyncio.create_task(reply())
     assert await server.transact(b"<CMD/>") == answer
     assert await task == [10240, 20480, 20977]
+    await panel.close()
+
+
+async def test_truncated_long_answer_times_out_and_drops_the_link(server: FlexcServer) -> None:
+    """A panel that stops halfway through a long answer: no half answer, the link is dropped."""
+    panel = await _connect_and_poll(server)
+
+    async def reply() -> None:
+        req = await panel.recv()
+        await panel.send(Frame(replace(req.header, msg_type=MsgType.DATA_ACK)))
+        first = Frame(panel.header(MsgType.DATA, field_28=b"\x01\x00\x00\x00"), b"z" * 0x2800)
+        await panel.send(first, payload_len=3 * 0x2800)
+        assert (await panel.recv()).header.payload_len == 0x2800
+        await panel.send(Frame(panel.header(MsgType.DATA), b"z" * 0x2800))
+        assert (await panel.recv()).header.payload_len == 2 * 0x2800
+        # ... and the third part never comes.
+
+    task = asyncio.create_task(reply())
+    with pytest.raises(FlexcTimeout):
+        await server.transact(b"<CMD/>")
+    await task
+    assert not server.connected
+    await panel.close()
+
+
+async def test_oversized_answer_is_refused(server: FlexcServer) -> None:
+    """A first frame announcing more than MAX_ANSWER fails the command instead of collecting."""
+    panel = await _connect_and_poll(server)
+
+    async def reply() -> None:
+        req = await panel.recv()
+        await panel.send(Frame(replace(req.header, msg_type=MsgType.DATA_ACK)))
+        first = Frame(panel.header(MsgType.DATA, field_28=b"\x01\x00\x00\x00"), b"z" * 64)
+        await panel.send(first, payload_len=MAX_ANSWER + 1)
+        await panel.recv()
+        # A continuation after the refusal is acknowledged and ignored.
+        await panel.send(Frame(panel.header(MsgType.DATA), b"z" * 64))
+        await panel.recv()
+
+    task = asyncio.create_task(reply())
+    with pytest.raises(FlexcPanelError):
+        await server.transact(b"<CMD/>")
+    await task
+    assert server.connected
     await panel.close()
