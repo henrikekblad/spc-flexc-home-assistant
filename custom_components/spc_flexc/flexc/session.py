@@ -32,6 +32,9 @@ IDLE_TIMEOUT = 60.0
 DEFAULT_TIMEOUT = 10.0
 # Acknowledgement of a reply carries the reply's payload length, at most one chunk.
 REPLY_CHUNK = 0x2800
+# The largest answer put together from Data frames; a panel with many zones answers with some tens
+# of kilobytes. A first frame announcing more is refused rather than collected.
+MAX_ANSWER = 1 << 20
 CONN_ID_RANGE = (2_000_000_000, 2_999_999_999)
 
 
@@ -91,7 +94,9 @@ class FlexcServer:
         self._reply: asyncio.Future[bytes] | None = None
         # The answer being put together from its Data frames, and its total length.
         self._rx = bytearray()
-        self._rx_len: int | None = None
+        self._rx_total: int | None = None
+        # The command the answer being put together belongs to (None: nobody waited for it).
+        self._rx_reply: asyncio.Future[bytes] | None = None
         self._send_lock = asyncio.Lock()
         self._transact_lock = asyncio.Lock()
         self._linked = False
@@ -191,7 +196,8 @@ class FlexcServer:
     def _drop(self) -> None:
         writer, self._writer = self._writer, None
         self._template = None
-        self._rx_len = None
+        self._rx_total = None
+        self._rx_reply = None
         if writer is not None:
             writer.close()
         if self._reply is not None and not self._reply.done():
@@ -273,11 +279,14 @@ class FlexcServer:
                 except Exception:
                     _LOGGER.exception("FlexC event callback failed")
         elif mt == MsgType.DATA:
-            # Every Data frame from the panel is acknowledged, also one nobody waits for.
+            # Every Data frame from the panel is acknowledged, also one nobody waits for. Within
+            # an answer split over several frames, the acknowledgement carries how much of the
+            # answer has arrived so far: with only the chunk length, the panel takes the second
+            # chunk as lost and sends it again, over and over.
+            ack_len = self._collect(frame)
             ack = fr.ack_for(frame, MsgType.DATA_ACK, zero_field_28=True)
-            ack.header = replace(ack.header, payload_len=min(frame.header.payload_len, REPLY_CHUNK))
+            ack.header = replace(ack.header, payload_len=ack_len)
             await self._send(ack, header_only=True)
-            self._collect(frame)
         elif mt == MsgType.DATA_ACK:
             # The panel acknowledges our request before it answers; only its Data frames are
             # the answer.
@@ -294,20 +303,51 @@ class FlexcServer:
         else:
             _LOGGER.debug("Ignoring FlexC message type 0x%02x", mt)
 
-    def _collect(self, frame: Frame) -> None:
-        """Add a Data frame to the answer; complete the waiting command when it is whole."""
-        reply = self._reply
-        if reply is None or reply.done():
-            _LOGGER.debug("Data frame with no command waiting (%d bytes)", len(frame.payload))
-            self._rx_len = None
-            return
-        if frame.header.field_28[:1] == b"\x01" or self._rx_len is None:
+    def _collect(self, frame: Frame) -> int:
+        """Add a Data frame to the answer; complete the waiting command when it is whole.
+
+        Returns the payload length for the acknowledgement: for a frame of an answer being put
+        together, the number of answer bytes received so far."""
+        default_ack = min(frame.header.payload_len, REPLY_CHUNK)
+        first = frame.header.field_28[:1] == b"\x01" or frame.body.startswith(b"<FLEXML")
+        if first:
+            # The first frame carries the length of the whole answer.
             self._rx = bytearray()
-            self._rx_len = frame.header.payload_len
-        self._rx += frame.body
-        if len(self._rx) >= self._rx_len:
-            reply.set_result(bytes(self._rx[: self._rx_len]))
-            self._rx_len = None
+            reply = self._reply
+            if frame.header.payload_len > MAX_ANSWER:
+                self._rx_total = self._rx_reply = None
+                err = FlexcPanelError(
+                    f"the panel announced an answer of {frame.header.payload_len} bytes"
+                )
+                if reply is not None and not reply.done():
+                    reply.set_exception(err)
+                else:
+                    _LOGGER.warning("FlexC: %s", err)
+                return default_ack
+            self._rx_total = frame.header.payload_len
+            self._rx_reply = reply if reply is not None and not reply.done() else None
+            chunk = frame.body[: min(frame.header.payload_len, len(frame.body))]
+        elif self._rx_total is not None:
+            # A continuation carries the length of its own part.
+            chunk = frame.body[: min(frame.header.payload_len, len(frame.body))]
+        else:
+            _LOGGER.debug(
+                "Continuation Data frame with no answer started (trans=%d, %d bytes), ignored",
+                frame.header.trans_id,
+                len(frame.payload),
+            )
+            return default_ack
+        self._rx += chunk
+        received = min(len(self._rx), self._rx_total)
+        if len(self._rx) >= self._rx_total:
+            answer = bytes(self._rx[: self._rx_total])
+            self._rx_total = None
+            reply, self._rx_reply = self._rx_reply, None
+            if reply is not None and not reply.done():
+                reply.set_result(answer)
+            else:
+                _LOGGER.debug("Answer with no command waiting (%d bytes)", len(answer))
+        return received
 
     @staticmethod
     def _template_from(h: Header, conn_id: int, trans_id: int) -> Header:
@@ -337,7 +377,6 @@ class FlexcServer:
             )
             loop = asyncio.get_running_loop()
             self._reply = loop.create_future()
-            self._rx_len = None
             try:
                 await self._send(Frame(header=header, payload=payload))
                 try:

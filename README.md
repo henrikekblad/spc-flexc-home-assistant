@@ -95,7 +95,10 @@ runs with the rights of the panel user you set up for Home Assistant.
 
 - **Think about the panel user's rights.** The setup guide uses the *Manager* user profile, which
   covers everything Home Assistant offers. A profile with fewer rights limits what Home Assistant
-  can do on the panel (not every profile has been tested; please report what works).
+  can do on the panel (not every profile has been tested; please report what works). If the
+  user may not read outputs, areas, zones or doors, the integration still starts and leaves that
+  part out (an info line in the log says which); a command the user has no rights for fails with
+  an error in Home Assistant. The user must be able to read the panel summary.
 - **Use a random encryption key** for the FlexC receiver, as long as the panel allows, and don't
   reuse it elsewhere.
 - **Keep the panel on its own network segment** (a VLAN or separate network), with no access from

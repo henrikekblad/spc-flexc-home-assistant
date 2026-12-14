@@ -135,6 +135,8 @@ class SimPanel:
         self.commands: list[tuple[str, dict[str, str]]] = []
         self.logins: list[tuple[str, str]] = []
         self.password = PASSWORD
+        # Commands the panel user has no rights for (answered with error 65).
+        self.no_rights: set[str] = set()
         self.silent = False
         self.seq = 1000
         self._writer: asyncio.StreamWriter | None = None
@@ -218,6 +220,11 @@ class SimPanel:
         if login.groups() != (USER, self.password):
             xml = (
                 f'<FLEXML_REPLY VER="1.0"><REPLY_{cmd} RESULT="54" CMD_RESULT="ERROR"/>'
+                "</FLEXML_REPLY>"
+            )
+        elif cmd in self.no_rights:
+            xml = (
+                f'<FLEXML_REPLY VER="1.0"><REPLY_{cmd} RESULT="65" CMD_RESULT="ERROR"/>'
                 "</FLEXML_REPLY>"
             )
         elif cmd == "GET_PANEL_SUMMARY":

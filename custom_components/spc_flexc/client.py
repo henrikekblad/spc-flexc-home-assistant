@@ -24,6 +24,9 @@ from .flexc.commands import Command
 from .flexc.session import FlexcNotConnected, FlexcPanelError, FlexcServer, FlexcTimeout
 from .flexc.xmlconv import PanelError, event_to_dict, parse, reply_to_dict
 
+# Panel error code: the user lacks the rights for the command.
+NO_RIGHTS = 65
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -41,6 +44,10 @@ class SpcPanelNotConnected(SpcConnectionError):
 
 class SpcAuthError(SpcError):
     """The panel refused the user (username, web password or rights)."""
+
+
+class SpcNoRightsError(SpcAuthError):
+    """The panel user lacks the rights for this command (panel error 65)."""
 
 
 class SpcApiError(SpcError):
@@ -88,6 +95,8 @@ class SpcFlexcClient:
         self._password = password
         self._link_settings = (port, key, account_code, gateway_id)
         self._tz = tz
+        # Status commands the panel user has no rights for (logged once each).
+        self._no_rights: set[str] = set()
         self._on_event: Callable[[dict[str, Any]], None] | None = None
         self._on_link: Callable[[bool], None] | None = None
         self._linked = asyncio.Event()
@@ -197,6 +206,8 @@ class SpcFlexcClient:
             return reply_to_dict(xml, cmd.name, cmd.reply_element, self._tz)
         except PanelError as err:
             _LOGGER.debug("Command %s failed with %s; reply: %r", cmd.name, err, xml[:500])
+            if err.code == NO_RIGHTS:
+                raise SpcNoRightsError(str(err)) from err
             if err.is_auth_error:
                 raise SpcAuthError(str(err)) from err
             raise SpcApiError(str(err.code), err.message) from err
@@ -206,20 +217,34 @@ class SpcFlexcClient:
         panel = data.get("panel_summary")
         return panel if isinstance(panel, dict) else {}
 
+    async def _get_list(self, cmd: Command, key: str) -> list[dict[str, Any]]:
+        """A status list that the panel user may lack the rights for.
+
+        A user without the rights for a part gets no entities for that part."""
+        try:
+            data = await self._run(cmd)
+        except SpcNoRightsError:
+            if cmd.name not in self._no_rights:
+                self._no_rights.add(cmd.name)
+                _LOGGER.info("The panel user has no rights for %s; that part is left out", cmd.name)
+            return []
+        self._no_rights.discard(cmd.name)
+        return _as_list(data.get(key))
+
     async def get_areas(self) -> list[dict[str, Any]]:
-        return _as_list((await self._run(commands.AREA_STATUS)).get("area_status"))
+        return await self._get_list(commands.AREA_STATUS, "area_status")
 
     async def get_zones(self) -> list[dict[str, Any]]:
-        return _as_list((await self._run(commands.ZONE_STATUS)).get("zone_status"))
+        return await self._get_list(commands.ZONE_STATUS, "zone_status")
 
     async def get_doors(self) -> list[dict[str, Any]]:
         try:
-            return _as_list((await self._run(commands.DOOR_STATUS)).get("door_status"))
+            return await self._get_list(commands.DOOR_STATUS, "door_status")
         except SpcApiError:
             return []  # panels without door control answer with an error
 
     async def get_outputs(self) -> list[dict[str, Any]]:
-        return _as_list((await self._run(commands.OUTPUT_STATUS)).get("mg_status"))
+        return await self._get_list(commands.OUTPUT_STATUS, "mg_status")
 
     async def area_command(self, area_id: str, action: str) -> None:
         """action: unset, set_a, set_b, set, set_delayed, and the *_forced variants."""
